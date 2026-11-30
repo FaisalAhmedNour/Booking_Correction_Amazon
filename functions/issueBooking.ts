@@ -6,6 +6,8 @@ import { Page } from "puppeteer-core";
 import { CsvWriter } from "./po.upload.template.creator";
 import { writeFileSync } from "fs";
 import path from "path";
+import { BookingStore } from "../utils/bookingStore";
+import { saveBookingFromCentury } from "./bookingDetailsApi";
 
 function isoToMMDDYYYY(isoStr: string): string {
     const date = new Date(isoStr);
@@ -1000,6 +1002,13 @@ export default async function issueBooking(app: AppCreator) {
         return
     }
 
+    // Each booking corrected successfully is saved to the UIC server with its booking info and
+    // PO items as read back from Century VMS (created there if it was not saved yet).
+    // Test mode saves nothing.
+    const saveBookings = !app.initData.settings?.reviewMode
+    const bookingStore = new BookingStore(app, saveBookings)
+    const companyCode = String(app.initData.settings?.companyCode || '').split('-')[0].trim()
+
     app.LocalCom.progress.setTitleAndMessage('Booking', 'Booking is running.')
     app.LocalCom.sendData();
     while (app.dateManager.haveNext()) {
@@ -1188,6 +1197,14 @@ export default async function issueBooking(app: AppCreator) {
                 resp = await app.LocalCom.progress.registerFail(1)
             }
             await app.LocalCom.sendData([data])
+            if (saveBookings && data.Success && data.booking_number) {
+                await saveBookingFromCentury(app, bookingStore, data.booking_number, companyCode, {
+                    source: 'correction',
+                    status: data.po_status,
+                    bookingCreated: data.booking_created,
+                    message: `PO items corrected (${data.data?.length ?? 0} Excel row(s))`,
+                })
+            }
             if (!resp.continue) {
                 app.LocalCom.progress.setTitleAndMessage("Stopped.", resp.message)
                 app.LocalCom.sendData(undefined, [
